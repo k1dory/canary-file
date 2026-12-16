@@ -119,8 +119,14 @@ func buildPolicy(cfg Config) (policy, error) {
 // disappear from its parent chain while still alive. These descriptors are
 // only polled or closed. Only the pidfd from fanotify can receive a signal.
 func ancestors() (map[int]int, error) {
+	return pinAncestors(os.Getppid())
+}
+
+func pinAncestors(pid int) (map[int]int, error) {
 	seen := make(map[int]int)
-	for pid := os.Getppid(); pid > 1; {
+	self := os.Getpid()
+	child := self
+	for pid > 1 {
 		if _, ok := seen[pid]; ok {
 			return seen, errors.New("inconsistent process ancestry")
 		}
@@ -133,10 +139,17 @@ func ancestors() (map[int]int, error) {
 		if err != nil {
 			return seen, err
 		}
-		if !live(fd) {
+		// The PPID read before pidfd_open may already have been reused.
+		// Recheck the edge after opening, while both endpoints are pinned.
+		// Our own identity cannot change while this function is running.
+		current, err := inspect(child)
+		if err != nil {
+			return seen, err
+		}
+		if current.process.PPID != pid || (child != self && !live(seen[child])) || !live(fd) {
 			return seen, errors.New("process ancestry changed during startup")
 		}
-		pid = parent.process.PPID
+		child, pid = pid, parent.process.PPID
 	}
 	return seen, nil
 }

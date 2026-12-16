@@ -10,15 +10,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Our child is not in the current parent chain. Use its real pidfd as a
-// stand-in for a still-live launcher after reparenting, then let it exit.
-// The second snapshot models a new task using that same numeric PID.
-func TestReusedAncestorPID(t *testing.T) {
-	if os.Getenv("CANARY_TEST_ANCESTOR") == "1" {
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		return
+func TestAncestorChild(t *testing.T) {
+	if os.Getenv("CANARY_TEST_ANCESTOR") != "1" {
+		t.Skip("test helper")
 	}
-	child := exec.Command(os.Args[0], "-test.run=^TestReusedAncestorPID$")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func holdingChild(t *testing.T) (int, func()) {
+	t.Helper()
+	child := exec.Command(os.Args[0], "-test.run=^TestAncestorChild$")
 	child.Env = append(os.Environ(), "CANARY_TEST_ANCESTOR=1")
 	input, err := child.StdinPipe()
 	if err != nil {
@@ -27,14 +28,36 @@ func TestReusedAncestorPID(t *testing.T) {
 	if err = child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		input.Close()
+	stop := func() {
 		if child.ProcessState == nil {
-			child.Wait()
+			input.Close()
+			if err := child.Wait(); err != nil {
+				t.Error(err)
+			}
 		}
-	}()
+	}
+	t.Cleanup(stop)
+	return child.Process.Pid, stop
+}
+
+// Model a PPID read followed by reuse before pidfd_open. The candidate is
+// alive, but it no longer satisfies the parent-child relation.
+func TestStaleParentAtStartup(t *testing.T) {
+	other, _ := holdingChild(t)
+	ids, err := pinAncestors(other)
+	p := policy{protected: ids}
+	defer p.close()
+	if err == nil {
+		t.Fatal("unrelated live task pinned as a launcher")
+	}
+}
+
+// Our child is not in the current parent chain. Use its real pidfd as a
+// stand-in for a still-live launcher after reparenting, then let it exit.
+// The second snapshot models a new task using that same numeric PID.
+func TestReusedAncestorPID(t *testing.T) {
 	uid := uint32(11001)
-	other := child.Process.Pid
+	other, stop := holdingChild(t)
 	fd, err := unix.PidfdOpen(other, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -45,10 +68,7 @@ func TestReusedAncestorPID(t *testing.T) {
 	if why := p.skip(target); why != "protected_pid" {
 		t.Errorf("live former ancestor lost protection: %s", why)
 	}
-	input.Close()
-	if err = child.Wait(); err != nil {
-		t.Fatal(err)
-	}
+	stop()
 	if why := p.skip(target); why != "" {
 		t.Errorf("stale PID still excluded: %s", why)
 	}
