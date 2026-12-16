@@ -166,9 +166,16 @@ func (w *watcher) react(e *model.Event, n notification) (bool, error) {
 		w.policy.respond(w.ctx, e, n.pid, n.pidfd)
 		return false, w.emit(*e)
 	}
+	// Record process metadata in the intent. Check policy again with a fresh
+	// snapshot under the writer lock immediately before any signal.
+	s, observed := observeProcess(e, n.pid, n.pidfd)
 	if w.signalPending(n.pid) {
-		policy{action: "log"}.respond(w.ctx, e, n.pid, n.pidfd)
-		e.Action, e.Reason = "skipped", "signal_pending"
+		e.Reason = "signal_pending"
+	} else if observed {
+		e.Reason = w.policy.skip(s)
+	}
+	if e.Reason != "" {
+		e.Action = "skipped"
 		return false, w.emit(*e)
 	}
 	active, err := w.db.Respond(w.ctx, e, func() { w.policy.respond(w.ctx, e, n.pid, n.pidfd) })
@@ -177,15 +184,9 @@ func (w *watcher) react(e *model.Event, n notification) (bool, error) {
 		if errors.Is(err, context.Canceled) && !sent {
 			return false, nil
 		}
-		// Never retry the external action. A failed final commit can safely
-		// be retried as a plain journal insert with the same event ID.
-		if sent {
-			return true, errors.Join(err, w.emit(*e))
-		}
-		return false, err
+		return sent, err
 	}
 	if !active {
-		policy{action: "log"}.respond(w.ctx, e, n.pid, n.pidfd)
 		e.Action, e.Reason = "skipped", "retired"
 		return false, w.emit(*e)
 	}
@@ -310,6 +311,12 @@ func Run(ctx context.Context, db *ledger.DB, cfg Config) error {
 	defer lock.Close()
 	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return fmt.Errorf("watch already running or lock unavailable: %w", err)
+	}
+	if err = db.CheckNode(cfg.Node); err != nil {
+		return err
+	}
+	if err = db.RecoverActions(ctx, cfg.Emit); err != nil {
+		return fmt.Errorf("recover pending actions: %w", err)
 	}
 	w := &watcher{ctx: ctx, cfg: cfg, db: db, policy: p, groups: map[string]*target{}, failed: map[string]bool{}, changed: true}
 	defer func() {

@@ -3,10 +3,6 @@ package ledger
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"errors"
-
-	"canary-guard/internal/model"
 )
 
 const activeLocalQuery = `SELECT EXISTS(SELECT 1 FROM placements p JOIN journal j ON j.id=p.id WHERE p.id=? AND p.retired_at IS NULL AND j.local=1)`
@@ -47,48 +43,4 @@ func (db *DB) guard(ctx context.Context, id string, fn func(*sql.Tx) error) (boo
 		return true, err
 	}
 	return true, tx.Commit()
-}
-
-// Respond attempts a reaction only after SQLite has accepted the event.
-// Both journal writes are in the same transaction. Readers see only the
-// final outcome. The OS signal itself cannot be rolled back on a crash.
-func (db *DB) Respond(ctx context.Context, e *model.Event, decide func()) (bool, error) {
-	if e.Placement == nil || e.Node != e.Placement.Node || !model.SignalKind(e.Kind) {
-		return false, ErrInvalid
-	}
-	if err := e.Validate(); err != nil {
-		return false, err
-	}
-	return db.guard(ctx, e.Placement.ID, func(tx *sql.Tx) error {
-		fresh, err := insert(tx, e.ID, model.Alert, true, e)
-		if err != nil {
-			return err
-		}
-		if !fresh {
-			return ErrConflict
-		}
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		decide()
-		if err = e.Validate(); err != nil {
-			return err
-		}
-		result, err := json.Marshal(e)
-		if err != nil {
-			return err
-		}
-		updated, err := tx.Exec("UPDATE journal SET payload=? WHERE id=? AND local=1 AND kind='event'", result, e.ID)
-		if err != nil {
-			return err
-		}
-		n, err := updated.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return errors.New("missing journal entry for local response")
-		}
-		return nil
-	})
 }

@@ -97,75 +97,62 @@ func Plant(db *ledger.DB, o Options) (model.Placement, error) {
 	if err = r.Validate(); err != nil {
 		return zero, err
 	}
-	// Keep the existing file-first contract and never expose even a partial
-	// secret before the corresponding registration is durable. A crash before
-	// commit can leave only an empty, mode-0000 placeholder, never a credential.
-	staged, err := privatefile.Prepare(name, "", -1)
+	// Keep the destination absent until the complete file is ready and
+	// its registration has committed, even if the process exits early.
+	staged, err := privatefile.Prepare(name, data, o.Owner)
 	if err != nil {
 		return zero, err
 	}
 	defer staged.Close()
-	if err = staged.File.Chmod(0); err != nil {
-		return zero, err
-	}
-	if err = staged.File.Sync(); err != nil {
-		return zero, err
-	}
-	id, err := sensor.FileID(int(staged.File.Fd()))
+	p, err := registerStaged(db, r, staged)
 	if err != nil {
 		return zero, err
+	}
+	if err = publishRegistered(db, p, staged.Publish); err != nil {
+		return zero, err
+	}
+	return p, nil
+}
+
+func registerStaged(db *ledger.DB, r model.Registration, staged *privatefile.Staged) (model.Placement, error) {
+	identity, err := sensor.FileID(int(staged.File.Fd()))
+	if err != nil {
+		return model.Placement{}, err
 	}
 	r.PlacedAt = time.Now().UTC()
-	var linked bool
-	err = db.RegisterEmpty(r, id, func() error {
-		var linkErr error
-		linked, linkErr = staged.Publish()
-		return linkErr
-	})
-	if err != nil {
-		if linked {
-			return zero, fmt.Errorf("empty placement %s needs inspection, check list before retry: %w", r.ID, err)
-		}
-		return zero, err
+	fresh, err := db.Register(r, identity, true)
+	if err == nil && !fresh {
+		err = ledger.ErrConflict
 	}
-	active, err := db.WhileActive(context.Background(), r.ID, func() error {
-		return fill(staged, data, o.Owner)
-	})
 	if err != nil {
-		return zero, fmt.Errorf("placement %s requires inspection: %w", r.ID, err)
-	}
-	if !active {
-		return zero, fmt.Errorf("placement %s retired during setup", r.ID)
+		return model.Placement{}, fmt.Errorf("cannot confirm registration of placement %s: %w", r.ID, err)
 	}
 	return r.Placement, nil
 }
 
-// Use the original descriptor throughout. An entry substituted at the
-// destination is never opened for writing, chmod, chown or cleanup.
-func fill(staged *privatefile.Staged, data string, owner int) error {
-	if err := staged.Verify(); err != nil {
-		return err
-	}
-	f := staged.File
-	if _, err := f.WriteString(data); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := staged.Verify(); err != nil {
-		return err
-	}
-	if err := f.Chmod(0600); err != nil {
-		return err
-	}
-	if owner >= 0 {
-		if err := f.Chown(owner, -1); err != nil {
-			return err
+func publishRegistered(db *ledger.DB, p model.Placement, publish func() (bool, error)) error {
+	var linked bool
+	active, err := db.WhileActive(context.Background(), p.ID, func() error {
+		var linkErr error
+		linked, linkErr = publish()
+		return linkErr
+	})
+	if err == nil {
+		if !active {
+			return fmt.Errorf("placement %s retired before publication", p.ID)
 		}
+		return nil
 	}
-	if err := f.Sync(); err != nil {
-		return err
+	// A directory sync, verification or commit can fail after linkat. Keep
+	// that registration active and never remove the destination by name.
+	if linked || !active {
+		return fmt.Errorf("placement %s requires inspection, check status: %w", p.ID, err)
 	}
-	return staged.Verify()
+	// The guarded operation ran and failed before linking. Its transaction
+	// is now closed, so retirement can acquire the SQLite writer lock.
+	r := model.Retirement{ID: model.RandomHex(16), Node: p.Node, PlacementID: p.ID, At: time.Now().UTC()}
+	if _, retireErr := db.Retire(r, true); retireErr != nil {
+		return fmt.Errorf("placement %s not published, check retirement status: %w", p.ID, errors.Join(err, retireErr))
+	}
+	return fmt.Errorf("placement %s not published, registration retired: %w", p.ID, err)
 }

@@ -2,6 +2,7 @@ package sensor_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -96,6 +97,14 @@ func TestLiveKernel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Capture the original intent independently of the final journal row.
+			if tc.action == "sigkill_sent" {
+				if _, err := db.Exec(`CREATE TEMP TABLE recorded_intents(id TEXT PRIMARY KEY, payload BLOB);
+				 CREATE TEMP TRIGGER capture_intent AFTER INSERT ON pending_actions BEGIN
+				 INSERT INTO recorded_intents VALUES (NEW.id, NEW.payload); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			ready := make(chan int, 1)
 			results := make(chan model.Event, 32)
@@ -163,6 +172,18 @@ func TestLiveKernel(t *testing.T) {
 					}
 					if e.Process == nil || e.Process.PID != pid || e.Process.UID == nil || *e.Process.UID != tc.uid || e.Process.Name == "" || e.Action != tc.action || e.Placement.ID != p.ID {
 						t.Fatalf("unexpected event: %+v", e)
+					}
+					if tc.action == "sigkill_sent" {
+						var raw []byte
+						if err := db.QueryRow("SELECT payload FROM recorded_intents WHERE id=?", e.ID).Scan(&raw); err != nil {
+							t.Fatal("missing intent", err)
+						}
+						var intent model.Event
+						if err := json.Unmarshal(raw, &intent); err != nil || intent.ID != e.ID || !intent.At.Equal(e.At) ||
+							intent.Process == nil || intent.Process.PID != pid || intent.Process.UID == nil || *intent.Process.UID != tc.uid ||
+							intent.Process.Name == "" || intent.From != e.From || intent.To != e.To || intent.Reason != "outcome_unknown" {
+							t.Fatal("incomplete intent metadata", err)
+						}
 					}
 					if tc.op == "rename" && (e.From != name || e.To != name+".moved") {
 						t.Fatal("rename paths lost")

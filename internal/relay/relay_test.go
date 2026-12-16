@@ -100,6 +100,7 @@ func TestSignedSyncIsolationAndReplay(t *testing.T) {
 		req.Header.Set(headerSignature, sig)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
+		checkReceipt(t, rec, record.ID)
 		return rec.Code
 	}
 	if deliver("edge", key, time.Now(), e, false) != 204 || bytes.Count(output.Bytes(), []byte("\n")) != 1 {

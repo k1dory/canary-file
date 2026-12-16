@@ -254,26 +254,36 @@ func probe(pidfd int) (alive, known bool) {
 	return false, revents&(unix.POLLIN|unix.POLLHUP) != 0
 }
 
-// Called only with the pidfd that accompanied this kernel event. A numeric
-// PID is never enough to send a signal, even if /proc still contains it.
-func (p policy) respond(ctx context.Context, e *model.Event, pid, pidfd int) {
-	e.Process = &model.Process{PID: pid}
-	wantsKill := p.action == "kill" && model.SignalKind(e.Kind)
-	if wantsKill {
-		e.Action = "skipped"
+// observeProcess captures what we can verify while the original kernel
+// handle is live. Keep a verified earlier snapshot if the process exits
+// during the durable write. A saved snapshot never authorizes a signal.
+func observeProcess(e *model.Event, pid, pidfd int) (snapshot, bool) {
+	if e.Process == nil || e.Process.PID != pid {
+		e.Process = &model.Process{PID: pid}
 	}
 	if pid <= 0 || !live(pidfd) {
 		e.Reason = "exited_or_no_pidfd"
-		return
+		return snapshot{}, false
 	}
 	s, err := inspect(pid)
 	// The second poll prevents reporting the exe/uid of a recycled PID.
 	if err != nil || !live(pidfd) {
 		e.Reason = "exited_or_unreadable"
-		return
+		return snapshot{}, false
 	}
 	e.Process = &s.process
-	if !wantsKill {
+	return s, true
+}
+
+// Called only with the pidfd that accompanied this kernel event. A numeric
+// PID is never enough to send a signal, even if /proc still contains it.
+func (p policy) respond(ctx context.Context, e *model.Event, pid, pidfd int) {
+	wantsKill := p.action == "kill" && model.SignalKind(e.Kind)
+	if wantsKill {
+		e.Action = "skipped"
+	}
+	s, ok := observeProcess(e, pid, pidfd)
+	if !ok || !wantsKill {
 		return
 	}
 	if why := p.skip(s); why != "" {
@@ -288,7 +298,7 @@ func (p policy) respond(ctx context.Context, e *model.Event, pid, pidfd int) {
 		e.Reason = "shutting_down"
 		return
 	}
-	err = unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, 0)
+	err := unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, 0)
 	switch {
 	case err == nil:
 		e.Action = "sigkill_sent"
