@@ -13,10 +13,11 @@ type Delivery struct {
 }
 
 type Stats struct {
-	Node       string     `json:"node"`
-	Events     int64      `json:"events"`
-	Remote     int64      `json:"remote_active"`
-	Deliveries []Delivery `json:"deliveries"`
+	PendingActions int64      `json:"pending_actions"`
+	Node           string     `json:"node"`
+	Events         int64      `json:"events"`
+	Remote         int64      `json:"remote_active"`
+	Deliveries     []Delivery `json:"deliveries"`
 }
 
 func (db *DB) Track(sink string) error {
@@ -28,7 +29,8 @@ func (db *DB) Stats() (Stats, error) {
 	s := Stats{Deliveries: []Delivery{}}
 	if err := db.QueryRow(`SELECT coalesce((SELECT value FROM settings WHERE name='node'),''),
 	 (SELECT count(*) FROM journal WHERE kind='event'),
-	 (SELECT count(*) FROM placements p JOIN journal j ON j.id=p.id WHERE j.local=0 AND p.retired_at IS NULL)`).Scan(&s.Node, &s.Events, &s.Remote); err != nil {
+	 (SELECT count(*) FROM pending_actions),
+	 (SELECT count(*) FROM placements p JOIN journal j ON j.id=p.id WHERE j.local=0 AND p.retired_at IS NULL)`).Scan(&s.Node, &s.Events, &s.PendingActions, &s.Remote); err != nil {
 		return s, err
 	}
 	rows, err := db.Query(`SELECT c.sink,CASE WHEN c.sink LIKE 'hub-%'

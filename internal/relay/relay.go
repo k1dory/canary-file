@@ -190,10 +190,14 @@ func (s *Sender) send(ctx context.Context, after, through int64) (int64, error) 
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	// The collector has always returned 204 after commit. A generic
-	// success page or an asynchronous acceptance is not a receipt.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || (s.hub && resp.StatusCode != http.StatusNoContent) {
 		return 0, fmt.Errorf("POST %s returned HTTP %d", i.ID, resp.StatusCode)
+	}
+	if s.hub {
+		ids := resp.Header.Values(headerID)
+		if len(ids) != 1 || ids[0] != i.ID {
+			return 0, fmt.Errorf("POST %s missing or invalid receipt (check hub version)", i.ID)
+		}
 	}
 	if err = s.db.Ack(ctx, s.sink, i.Seq); err != nil {
 		return 0, err
@@ -279,6 +283,11 @@ func Ingest(db *ledger.DB, keys map[string][]byte, events io.Writer) http.Handle
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		ids := h.Values(headerID)
+		if len(ids) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
 		if err != nil {
 			var large *http.MaxBytesError
@@ -289,7 +298,7 @@ func Ingest(db *ledger.DB, keys map[string][]byte, events io.Writer) http.Handle
 			}
 			return
 		}
-		item := ledger.Item{ID: h.Get(headerID), Kind: h.Get(headerKind), Payload: b}
+		item := ledger.Item{ID: ids[0], Kind: h.Get(headerKind), Payload: b}
 		want := signature(key, node, stamp, item)
 		if !hmac.Equal([]byte(want), []byte(h.Get(headerSignature))) {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -310,6 +319,8 @@ func Ingest(db *ledger.DB, keys map[string][]byte, events io.Writer) http.Handle
 		if event != nil {
 			ledger.Mirror(events, *event)
 		}
+		// Receive validated the ID and committed the record or verified an exact replay.
+		w.Header().Set(headerID, item.ID)
 		w.WriteHeader(http.StatusNoContent)
 	})
 }

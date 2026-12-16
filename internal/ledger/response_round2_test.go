@@ -33,12 +33,25 @@ func TestNoResponseUnlessJournalAcceptsEvent(t *testing.T) {
 	if _, err = db.Exec("DROP TRIGGER reject_event"); err != nil {
 		t.Fatal(err)
 	}
+	// Once reserved, even an unsuccessful response cannot be resubmitted.
+	if _, err = db.Respond(ctx, &e, func() { t.Fatal("retried reserved action") }); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if err = db.RecoverActions(ctx, func(got model.Event) error {
+		if got.ID != e.ID || got.Action != "logged" || got.Reason != "outcome_unknown" {
+			t.Fatal("unexpected recovered intent")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.ID = model.RandomHex(16)
 	if ok, err := db.Respond(ctx, &e, func() { e.Action = "skipped"; e.Reason = "test_result" }); !ok || err != nil {
 		t.Fatal(err)
 	}
 	var events bytes.Buffer
-	if err = db.Events(&events, 100, p.ID); err != nil || bytes.Count(events.Bytes(), []byte("\n")) != 1 || !bytes.Contains(events.Bytes(), []byte("test_result")) {
-		t.Fatal("expected one final outcome", err)
+	if err = db.Events(&events, 100, p.ID); err != nil || bytes.Count(events.Bytes(), []byte("\n")) != 2 || !bytes.Contains(events.Bytes(), []byte("outcome_unknown")) || !bytes.Contains(events.Bytes(), []byte("test_result")) {
+		t.Fatal("expected one final outcome per ID", err)
 	}
 	if _, err = db.Respond(ctx, &e, func() { t.Fatal("repeated reaction") }); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)

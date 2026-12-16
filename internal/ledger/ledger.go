@@ -1,5 +1,5 @@
 // Package ledger keeps a durable event log and independent delivery cursors.
-// Registration, digest indexing and publication are one SQLite transaction.
+// Registration and digest indexing commit before a decoy becomes visible.
 package ledger
 
 import (
@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS digests (
 );
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors (sink TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_actions (
+ id TEXT PRIMARY KEY NOT NULL, payload BLOB NOT NULL
+);
 `
 
 func privateOwner(info os.FileInfo) bool {
@@ -201,7 +204,11 @@ func insert(tx *sql.Tx, id, kind string, local bool, record any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	r, err := tx.Exec("INSERT INTO journal(id,kind,local,payload) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING", id, kind, local, data)
+	// An unfinished response owns its ID until the finalizer removes the
+	// intent in this same transaction. Normal writers cannot publish it.
+	r, err := tx.Exec(`INSERT INTO journal(id,kind,local,payload)
+	 SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM pending_actions WHERE id=?)
+	 ON CONFLICT(id) DO NOTHING`, id, kind, local, data, id)
 	if err != nil {
 		return false, err
 	}
@@ -213,7 +220,9 @@ func insert(tx *sql.Tx, id, kind string, local bool, record any) (bool, error) {
 		return true, nil
 	}
 	var match bool
-	if err = tx.QueryRow("SELECT kind=? AND local=? AND payload=? FROM journal WHERE id=?", kind, local, data, id).Scan(&match); err != nil {
+	if err = tx.QueryRow("SELECT kind=? AND local=? AND payload=? FROM journal WHERE id=?", kind, local, data, id).Scan(&match); errors.Is(err, sql.ErrNoRows) {
+		return false, ErrConflict
+	} else if err != nil {
 		return false, err
 	}
 	if !match {
@@ -223,20 +232,10 @@ func insert(tx *sql.Tx, id, kind string, local bool, record any) (bool, error) {
 }
 
 func (db *DB) Register(reg model.Registration, identity string, local bool) (bool, error) {
-	return db.register(context.Background(), reg, identity, local, nil)
+	return db.register(context.Background(), reg, identity, local)
 }
 
-// RegisterEmpty reserves the path and digests before allowing creation of
-// an empty, inaccessible file. No credential may be written by install.
-// The file has to exist for a successful placement to enter the journal.
-func (db *DB) RegisterEmpty(reg model.Registration, identity string, install func() error) error {
-	fresh, err := db.register(context.Background(), reg, identity, true, install)
-	if err == nil && !fresh {
-		return ErrConflict
-	}
-	return err
-}
-func (db *DB) register(ctx context.Context, reg model.Registration, identity string, local bool, install func() error) (bool, error) {
+func (db *DB) register(ctx context.Context, reg model.Registration, identity string, local bool) (bool, error) {
 	if err := reg.Validate(); err != nil {
 		return false, errors.Join(ErrInvalid, err)
 	}
@@ -270,11 +269,6 @@ func (db *DB) register(ctx context.Context, reg model.Registration, identity str
 	for field, digest := range reg.Hashes {
 		if _, err = tx.Exec("INSERT INTO digests(digest,field,placement) VALUES(?,?,?)", digest, field, reg.ID); err != nil {
 			return false, uniqueError(err)
-		}
-	}
-	if install != nil {
-		if err = install(); err != nil {
-			return false, err
 		}
 	}
 	return committed(tx)
@@ -412,7 +406,7 @@ func (db *DB) Receive(ctx context.Context, node string, i Item) (*model.Event, e
 		if strictDecode(i.Payload, &r) != nil || r.Node != node || r.ID != i.ID {
 			return nil, ErrInvalid
 		}
-		_, err := db.register(ctx, r, "", false, nil)
+		_, err := db.register(ctx, r, "", false)
 		return nil, err
 	case model.Retire:
 		var r model.Retirement
