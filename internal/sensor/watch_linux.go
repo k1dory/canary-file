@@ -302,6 +302,7 @@ func Run(ctx context.Context, db *ledger.DB, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	defer p.close()
 	lock, err := os.OpenFile(filepath.Join(db.Dir, "watch.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -324,7 +325,7 @@ func Run(ctx context.Context, db *ledger.DB, cfg Config) error {
 		return errors.New("no active local decoys")
 	}
 	if cfg.Ready != nil {
-		cfg.Ready(len(w.groups))
+		cfg.Ready(len(w.groups), p.effectiveAction())
 	}
 	return w.loop()
 }

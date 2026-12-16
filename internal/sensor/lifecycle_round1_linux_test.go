@@ -61,7 +61,7 @@ func TestLiveRefresh(t *testing.T) {
 			var watchErr error
 			go func() {
 				defer close(done)
-				watchErr = sensor.Run(ctx, db, sensor.Config{Node: a.Node, Action: "log", Ready: func(n int) { ready <- n }, Emit: func(e model.Event) error {
+				watchErr = sensor.Run(ctx, db, sensor.Config{Node: a.Node, Action: "log", Ready: func(n int, _ string) { ready <- n }, Emit: func(e model.Event) error {
 					events <- e
 					if scenario == "previous-name" && e.Kind == "file.read" && e.Placement.ID == a.ID {
 						select {

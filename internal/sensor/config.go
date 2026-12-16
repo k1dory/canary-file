@@ -13,7 +13,7 @@ type Config struct {
 	Action string
 	UIDs   map[uint32]bool
 	Emit   func(model.Event) error // called only after the local journal commit
-	Ready  func(int)
+	Ready  func(armed int, effectiveAction string)
 }
 
 func UIDs(s string) (map[uint32]bool, error) {

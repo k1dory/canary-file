@@ -104,7 +104,7 @@ func TestLiveKernel(t *testing.T) {
 			go func() {
 				defer close(done)
 				watchErr = sensor.Run(ctx, db, sensor.Config{Node: p.Node, Action: tc.mode, UIDs: map[uint32]bool{allowedUID: true},
-					Ready: func(n int) { ready <- n }, Emit: func(e model.Event) error {
+					Ready: func(n int, _ string) { ready <- n }, Emit: func(e model.Event) error {
 						results <- e
 						return nil
 					}})

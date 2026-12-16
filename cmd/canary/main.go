@@ -223,12 +223,12 @@ func (c command) execute(ctx context.Context, db *ledger.DB, in io.Reader, out, 
 		}
 		return sensor.Run(ctx, db, sensor.Config{Node: c.node, Action: c.mode, UIDs: allow,
 			Emit: func(e model.Event) error { ledger.Mirror(out, e); return nil },
-			Ready: func(n int) {
+			Ready: func(n int, action string) {
 				if n == 0 {
 					fmt.Fprintln(diagnostics, "watch waiting, armed=0")
 					return
 				}
-				fmt.Fprintf(diagnostics, "watch ready, armed=%d action=%s\n", n, c.mode)
+				fmt.Fprintf(diagnostics, "watch ready, armed=%d action=%s\n", n, action)
 			}})
 	case "relay":
 		secret, err := relay.LoadKey(c.key)
