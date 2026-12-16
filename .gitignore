@@ -1,0 +1,11 @@
+/bin/
+/dist
+/.canary-release-*/
+/.canary-stage-*/
+__pycache__/
+*.key
+*.pem
+*.db*
+.env*
+*.jsonl
+/state/
