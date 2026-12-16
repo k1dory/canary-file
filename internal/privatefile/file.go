@@ -53,6 +53,10 @@ func Prepare(name, contents string, owner int) (*Staged, error) {
 	if _, err = s.File.WriteString(contents); err != nil {
 		return nil, err
 	}
+	// Restore owner access masked by umask before transferring ownership.
+	if err = s.File.Chmod(0600); err != nil {
+		return nil, err
+	}
 	if owner >= 0 {
 		if err = s.File.Chown(owner, -1); err != nil {
 			return nil, err
