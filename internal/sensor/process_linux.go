@@ -92,7 +92,7 @@ type policy struct {
 }
 
 func buildPolicy(cfg Config) (policy, error) {
-	p := policy{cfg.Action, cfg.UIDs, map[int]bool{0: true, 1: true, os.Getpid(): true}}
+	p := policy{action: cfg.Action, uids: cfg.UIDs}
 	me, err := inspect(os.Getpid())
 	if err != nil {
 		return p, err
@@ -103,21 +103,44 @@ func buildPolicy(cfg Config) (policy, error) {
 	if cfg.Action == "kill" && me.caps&(1<<unix.CAP_KILL) == 0 {
 		return p, errors.New("kill mode requires CAP_KILL")
 	}
-	for pid := os.Getppid(); pid > 1 && !p.protected[pid]; {
-		p.protected[pid] = true
-		parent, err := inspect(pid)
-		if err != nil {
-			break
-		}
-		pid = parent.process.PPID
-	}
+	p.protected, _ = ancestors()
 	return p, nil
 }
 
+func ancestors() (map[int]bool, bool) {
+	seen := make(map[int]bool)
+	for pid := os.Getppid(); pid > 1; {
+		if seen[pid] {
+			return seen, false
+		}
+		seen[pid] = true
+		parent, err := inspect(pid)
+		if err != nil {
+			return seen, false
+		}
+		pid = parent.process.PPID
+	}
+	return seen, true
+}
+
 func (p policy) skip(s snapshot) string {
-	switch {
-	case s.process.PID <= 1 || p.protected[s.process.PID]:
+	pid := s.process.PID
+	if pid <= 1 || pid == os.Getpid() {
 		return "protected_pid"
+	}
+	// The startup set is only a fast filter. A dead ancestor's PID may
+	// already belong to an unrelated process. Never infer identity from
+	// that number alone, and skip the action if the chain is incomplete.
+	if p.protected[pid] {
+		active, complete := ancestors()
+		if active[pid] {
+			return "protected_pid"
+		}
+		if !complete {
+			return "unstable_process_identity"
+		}
+	}
+	switch {
 	case s.process.UID == nil || s.process.EUID == nil:
 		return "identity_unavailable"
 	case *s.process.UID == 0 || *s.process.EUID == 0 || s.mixedUID || s.caps != 0 || s.permitted != 0:
