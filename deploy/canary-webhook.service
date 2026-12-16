@@ -1,0 +1,33 @@
+[Unit]
+Description=Canary Guard collector delivery to webhook
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=canary-hub
+Group=canary-hub
+EnvironmentFile=/etc/canary-hub/hub.conf
+ExecStart=/usr/local/bin/canary relay -state /var/lib/canary-hub -node ${CANARY_NODE} -webhook ${CANARY_WEBHOOK} -key-file /etc/canary-hub/webhook.key
+StateDirectory=canary-hub
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
