@@ -44,7 +44,7 @@ func TestLiveZeroCoverage(t *testing.T) {
 	var watchErr error
 	go func() {
 		defer close(done)
-		watchErr = sensor.Run(ctx, db, sensor.Config{Node: "test-host", Action: "log", Ready: func(n int) { ready <- n }, Emit: func(e model.Event) error { events <- e; return nil }})
+		watchErr = sensor.Run(ctx, db, sensor.Config{Node: "test-host", Action: "log", Ready: func(n int, _ string) { ready <- n }, Emit: func(e model.Event) error { events <- e; return nil }})
 	}()
 	defer func() {
 		cancel()
