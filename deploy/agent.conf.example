@@ -1,0 +1,5 @@
+# Use the same node name as in canary plant. Specify the actual workload UID.
+CANARY_NODE=app-01
+CANARY_UIDS=1001
+CANARY_ACTION=kill
+CANARY_HUB=https://canary.example.org:9559

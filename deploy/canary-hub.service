@@ -1,0 +1,33 @@
+[Unit]
+Description=Canary Guard signed collector and deny-only decoy listeners
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=canary-hub
+Group=canary-hub
+EnvironmentFile=/etc/canary-hub/hub.conf
+ExecStart=/usr/local/bin/canary serve -state /var/lib/canary-hub -node ${CANARY_NODE} -listen ${CANARY_HTTP} -pg-listen ${CANARY_PG} -agents-dir /etc/canary-hub/agents -tls-cert /etc/canary-hub/fullchain.pem -tls-key /etc/canary-hub/tls.key
+StateDirectory=canary-hub
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

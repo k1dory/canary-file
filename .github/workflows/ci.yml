@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Go checks and Linux packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check dependencies, formatting and compilation
+        run: |
+          go version
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          files=$(gofmt -l cmd internal)
+          if [ -n "$files" ]; then
+            echo "$files"
+            exit 1
+          fi
+          go build ./...
+          go vet ./...
+      - name: Run unit tests with the race detector
+        run: go test -race -count=1 -timeout=3m ./...
+      - name: Verify release tooling
+        run: python3 -B -m unittest discover -s tests -p 'test_*.py'
+      - name: Build and verify both Linux packages
+        run: |
+          make release
+          cd dist
+          sha256sum --check --strict SHA256SUMS
+          for arch in amd64 arm64; do
+            tar -xOzf "canary-guard-linux-$arch.tar.gz" canary-guard/canary | cmp - "canary-linux-$arch"
+          done
+      - name: Save packages for this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canary-linux
+          path: |
+            dist/canary-linux-*
+            dist/canary-guard-*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux ${{ matrix.arch }} fanotify and TLS
+    needs: verify
+    # Use only GitHub-hosted VMs, with no secrets and no elevated PR from forks.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: canary-linux
+          path: packages
+      - name: Test the packaged binary in isolated containers
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(go env GOARCH)" = "$ARCH"
+          (cd packages && sha256sum --check --strict SHA256SUMS)
+          tar -xzf "packages/canary-guard-linux-$ARCH.tar.gz" -C packages canary-guard/canary
+          TEST_BINARY="$PWD/packages/canary-guard/canary" make test-linux

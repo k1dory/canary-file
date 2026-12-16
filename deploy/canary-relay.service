@@ -1,0 +1,31 @@
+[Unit]
+Description=Canary Guard agent delivery to collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/canary-guard/agent.conf
+ExecStart=/usr/local/bin/canary relay -state /var/lib/canary-guard -node ${CANARY_NODE} -hub ${CANARY_HUB} -key-file /etc/canary-guard/agent.key
+StateDirectory=canary-guard
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

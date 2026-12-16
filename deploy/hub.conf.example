@@ -1,0 +1,4 @@
+CANARY_NODE=hub-01
+CANARY_HTTP=0.0.0.0:9559
+CANARY_PG=0.0.0.0:15432
+CANARY_WEBHOOK=https://alerts.example.org/canary
