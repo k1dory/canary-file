@@ -12,6 +12,7 @@ if [ "$#" -ne 2 ] || [ "$1" != "--snapshot" ] || [ ! -f SOURCE_MANIFEST.json ]; 
   exit 1
 fi
 out=$2
+ldflags=${CANARY_LDFLAGS:-"-s -w"}
 work=$(mktemp -d "$PWD/.vendor.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 vendor=$work/vendor
@@ -29,8 +30,8 @@ for arch in arm64 amd64; do
     --mount "type=bind,src=$vendor,dst=/src/vendor,readonly" \
     --workdir /src golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f env -i HOME=/scratch TMPDIR=/scratch GOCACHE=/scratch/cache \
     GOPATH=/scratch/go PATH=/usr/local/go/bin:/usr/bin:/bin GOPROXY=off GOFLAGS=-mod=vendor \
-    GOTOOLCHAIN=local GOMAXPROCS=2 CGO_ENABLED=0 GOARCH="$arch" timeout -k 5s 200s sh -ec '
-      go build -trimpath -buildvcs=false -ldflags="-s -w" -o /scratch/canary ./cmd/canary
+    GOTOOLCHAIN=local GOMAXPROCS=2 CGO_ENABLED=0 GOARCH="$arch" LDFLAGS="$ldflags" timeout -k 5s 200s sh -ec '
+      go build -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o /scratch/canary ./cmd/canary
       cat /scratch/canary
     ' > "$out/canary-linux-$arch"
   chmod 0755 "$out/canary-linux-$arch"

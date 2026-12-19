@@ -1,0 +1,82 @@
+# Release on a vX.Y.Z tag: the same archives and ELF files as CI, with the version
+# linked in, a GitHub Release with SHA256SUMS, and a multi-arch image in GHCR that
+# carries exactly those ELF files (Dockerfile copies them, nothing is rebuilt).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Packages, image and GitHub Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/canary-guard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag is a release version on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Unit tests
+        run: go test -race -count=1 -timeout=3m ./...
+      - name: Build and verify both Linux packages
+        env:
+          CANARY_VERSION: ${{ github.ref_name }}
+        run: |
+          make release
+          cd dist
+          sha256sum --check --strict SHA256SUMS
+          for arch in amd64 arm64; do
+            tar -xOzf "canary-guard-linux-$arch.tar.gz" canary-guard/canary | cmp - "canary-linux-$arch"
+          done
+          test "$(./canary-linux-amd64 version)" = "$CANARY_VERSION"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the image built from the release ELF files
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ctx=$(readlink -f dist)
+          docker buildx build --platform linux/amd64,linux/arm64 -f Dockerfile \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.version="$TAG" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            -t "$IMAGE:$TAG" --push "$ctx"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+          test "$(docker run --rm --platform linux/amd64 "$IMAGE:$TAG" version)" = "$TAG"
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          printf 'Image: `%s:%s` (linux/amd64, linux/arm64), the same ELF files as in the archives.\n' "$IMAGE" "$TAG" > notes.md
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" --verify-tag --generate-notes --notes-file notes.md $prerelease \
+            dist/canary-guard-*.tar.gz dist/canary-linux-* dist/SHA256SUMS
