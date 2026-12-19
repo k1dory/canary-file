@@ -29,7 +29,7 @@ const usage = `canary <command> [options]
   watch         Linux sensor, default action kill requires -uids
   events        Read persisted events as JSON lines
   serve         Deny-only HTTP and PostgreSQL listeners, optional collector
-  relay         Deliver events to a webhook, or sync this node to a collector
+  relay         Deliver events to a webhook or stdout, or sync this node to a collector
   keygen        Create a new 256-bit HMAC key file
   retire        Deactivate a local placement by ID, keeping file and history
   audit-rules   Print optional Linux Audit rules for local decoys
@@ -71,7 +71,7 @@ type command struct {
 	listen                                                     decoy.Listen
 	id, mode, uids, hub, webhook, key, keys, arch, state, node string
 	limit                                                      int
-	once, replay                                               bool
+	once, replay, stdout                                       bool
 	hasNode                                                    bool
 }
 
@@ -115,6 +115,7 @@ func (c *command) parse(args []string, diagnostics io.Writer) error {
 		fs.StringVar(&c.webhook, "webhook", "", "webhook URL for events only")
 		fs.BoolVar(&c.once, "once", false, "send the current backlog, stop on first failure")
 		fs.BoolVar(&c.replay, "replay", false, "with -hub -once, replay local history to a restored collector")
+		fs.BoolVar(&c.stdout, "stdout", false, "export events as JSON lines to stdout for a log collector, no key")
 	case "retire":
 		fs.StringVar(&c.id, "id", "", "placement ID")
 	case "audit-rules":
@@ -130,6 +131,9 @@ func (c *command) parse(args []string, diagnostics io.Writer) error {
 	}
 	if c.replay && (!c.once || c.hub == "" || c.webhook != "") {
 		return errors.New("-replay requires -hub and -once")
+	}
+	if c.stdout && (c.hub != "" || c.webhook != "" || c.key != "") {
+		return errors.New("-stdout excludes -hub, -webhook and -key-file")
 	}
 	c.hasNode = fs.Lookup("node") != nil
 	if c.hasNode && !model.ValidNode(c.node) {
@@ -242,6 +246,13 @@ func (c command) execute(ctx context.Context, db *ledger.DB, in io.Reader, out, 
 				fmt.Fprintf(diagnostics, "watch ready, armed=%d action=%s\n", n, action)
 			}})
 	case "relay":
+		if c.stdout {
+			s, err := relay.NewStream(db, out)
+			if err != nil {
+				return err
+			}
+			return s.Run(ctx, c.once, diagnostics)
+		}
 		secret, err := relay.LoadKey(c.key)
 		if err != nil {
 			return err

@@ -11,8 +11,10 @@
 # Always pass -node: inside a container the hostname is the container ID.
 #   docker compose run --rm plant -node app-01 -path /srv/archive-demo/backup.txt -owner 1001
 #
-# Events: `docker compose logs hub` prints one JSON object per line, including events
-# received from other agents. This copy is best effort, the SQLite journal is complete:
+# Events for a SIEM: `docker compose logs export` prints one JSON object per line from
+# the hub journal, including events received from other agents. Its cursor advances
+# only after a whole line is written: no gaps, a crash may repeat the last "id".
+# The stdout of hub and watch is a best-effort copy. The full journal:
 #   docker compose exec hub canary events -state /var/lib/canary-hub -limit 20
 
 x-image: &image
@@ -76,6 +78,17 @@ services:
     volumes:
       - /var/lib/canary-hub:/var/lib/canary-hub
       - /etc/canary-hub/agents:/etc/canary-hub/agents:ro
+
+  export:
+    <<: *image
+    container_name: canary-export
+    user: "65532:65532"
+    network_mode: none
+    cap_drop: [ALL]
+    command: [relay, -stdout, -state, /var/lib/canary-hub, -node, hub-01]
+    volumes:
+      - /var/lib/canary-hub:/var/lib/canary-hub
+    depends_on: [hub]
 
   # One-shot helpers, not started by `docker compose up`.
   plant:

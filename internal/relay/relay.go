@@ -125,6 +125,40 @@ type Sender struct {
 	hub             bool
 	key             []byte
 	client          *http.Client
+	out             io.Writer
+}
+
+// StreamSink is the cursor of the -stdout export, named like the other sinks
+// (channel-digest) so status reports it. One per state directory: two exporters
+// on one database would split the events between them.
+var StreamSink = "stdout-" + model.Digest("stdout")
+
+// NewStream exports committed events as JSON lines to out, for a log collector
+// that reads the container output. The cursor advances only after the whole line
+// was written, so a crash can repeat the last event (same "id") but never skip one.
+func NewStream(db *ledger.DB, out io.Writer) (*Sender, error) {
+	if out == nil {
+		return nil, errors.New("missing output")
+	}
+	if err := db.Track(StreamSink); err != nil {
+		return nil, err
+	}
+	return &Sender{db: db, sink: StreamSink, out: out}, nil
+}
+
+func (s *Sender) write(i ledger.Item) error {
+	if bytes.ContainsAny(i.Payload, "\r\n") {
+		return fmt.Errorf("event %s is not a single line", i.ID)
+	}
+	line := append(append(make([]byte, 0, len(i.Payload)+1), i.Payload...), '\n')
+	n, err := s.out.Write(line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return fmt.Errorf("write %s to output failed: %w", i.ID, err)
+	}
+	return nil
 }
 
 func New(db *ledger.DB, node, hub, webhook string, key []byte) (*Sender, error) {
@@ -169,6 +203,15 @@ func (s *Sender) send(ctx context.Context, after, through int64) (int64, error) 
 	}
 	if err != nil {
 		return 0, err
+	}
+	if s.out != nil {
+		if err = s.write(i); err != nil {
+			return 0, err
+		}
+		if err = s.db.Ack(ctx, s.sink, i.Seq); err != nil {
+			return 0, err
+		}
+		return i.Seq, nil
 	}
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, s.dst, bytes.NewReader(i.Payload))
 	if err != nil {
