@@ -81,3 +81,18 @@ func TestVersion(t *testing.T) {
 		t.Fatal("version accepted an argument")
 	}
 }
+func TestRelayStdout(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	if _, err := invoke("plant", "-node", "host", "-state", state, "-path", filepath.Join(root, "file")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := invoke("relay", "-stdout", "-once", "-node", "host", "-state", state); err != nil || out != "" {
+		t.Fatalf("empty export printed %q, %v", out, err)
+	}
+	for _, extra := range [][]string{{"-hub", "https://hub.example"}, {"-webhook", "https://alerts.example"}, {"-key-file", "k"}} {
+		if _, err := invoke(append([]string{"relay", "-stdout", "-once", "-node", "host", "-state", state}, extra...)...); err == nil {
+			t.Errorf("-stdout accepted %s", extra[0])
+		}
+	}
+}
