@@ -1,0 +1,103 @@
+# Canary Guard in containers on one host: file sensor, signed relay and hub.
+# Copy to /opt/canary-guard/compose.yaml and adjust the values marked CHANGE.
+#
+# Host preparation (once):
+#   install -d -m 0700 -o 0 -g 0 /var/lib/canary-guard /etc/canary-guard
+#   install -d -m 0700 -o 65532 -g 65532 /var/lib/canary-hub /etc/canary-hub /etc/canary-hub/agents
+#   docker compose run --rm keygen        # writes /etc/canary-guard/agent.key
+#   install -m 0400 -o 65532 /etc/canary-guard/agent.key /etc/canary-hub/agents/app-01.key
+#
+# Decoys are planted through the same image, the path must be inside a mounted directory.
+# Always pass -node: inside a container the hostname is the container ID.
+#   docker compose run --rm plant -node app-01 -path /srv/archive-demo/backup.txt -owner 1001
+#
+# Events: `docker compose logs hub` prints one JSON object per line, including events
+# received from other agents. This copy is best effort, the SQLite journal is complete:
+#   docker compose exec hub canary events -state /var/lib/canary-hub -limit 20
+
+x-image: &image
+  image: ghcr.io/k1dory/canary-guard:v0.1.0 # CHANGE: pin the release you deploy
+  restart: unless-stopped
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  logging:
+    driver: json-file
+    options: {max-size: 20m, max-file: "5"}
+
+# CHANGE: the directory that holds decoys, mounted at the same path as on the host.
+# For more directories add the same bind lines to watch and plant.
+x-decoys: &decoys
+  type: bind
+  source: /srv/archive-demo
+  target: /srv/archive-demo
+
+services:
+  watch:
+    <<: *image
+    container_name: canary-watch
+    user: "0:0"
+    # Host PIDs are required: the kernel reports a pidfd of the host process,
+    # and /proc must show the same process to check its identity.
+    pid: host
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN, KILL, DAC_READ_SEARCH]
+    # CHANGE: node name and the UIDs whose processes may receive SIGKILL.
+    command: [watch, -state, /var/lib/canary-guard, -node, app-01, -uids, "1001", -action, kill]
+    volumes:
+      - /var/lib/canary-guard:/var/lib/canary-guard
+      - *decoys
+
+  relay:
+    <<: *image
+    container_name: canary-relay
+    user: "0:0"
+    network_mode: host
+    cap_drop: [ALL]
+    # HTTPS is required unless the hub listens on numeric loopback on this host.
+    command: [relay, -state, /var/lib/canary-guard, -node, app-01, -hub, "http://127.0.0.1:9559",
+              -key-file, /etc/canary-guard/agent.key]
+    volumes:
+      - /var/lib/canary-guard:/var/lib/canary-guard
+      - /etc/canary-guard/agent.key:/etc/canary-guard/agent.key:ro
+    depends_on: [hub, watch]
+
+  hub:
+    <<: *image
+    container_name: canary-hub
+    user: "65532:65532"
+    network_mode: host
+    cap_drop: [ALL]
+    # Listening outside loopback requires -tls-cert and -tls-key (mount them read-only).
+    command: [serve, -state, /var/lib/canary-hub, -node, hub-01,
+              -listen, "127.0.0.1:9559", -pg-listen, "127.0.0.1:15432",
+              -agents-dir, /etc/canary-hub/agents]
+    volumes:
+      - /var/lib/canary-hub:/var/lib/canary-hub
+      - /etc/canary-hub/agents:/etc/canary-hub/agents:ro
+
+  # One-shot helpers, not started by `docker compose up`.
+  plant:
+    <<: *image
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    entrypoint: [/usr/local/bin/canary, plant, -state, /var/lib/canary-guard]
+    volumes:
+      - /var/lib/canary-guard:/var/lib/canary-guard
+      - *decoys
+    profiles: [tools]
+
+  keygen:
+    <<: *image
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    cap_drop: [ALL]
+    entrypoint: [/usr/local/bin/canary, keygen, -out, /etc/canary-guard/agent.key]
+    volumes:
+      - /etc/canary-guard:/etc/canary-guard
+    profiles: [tools]

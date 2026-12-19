@@ -33,6 +33,15 @@ class PackageTests(unittest.TestCase):
         self.manifest = self.root / package.MANIFEST
         self.manifest.write_text(json.dumps(dict.fromkeys(names, digest)))
 
+    def test_version_reaches_linker_flags(self):
+        with patch.dict("os.environ", {"CANARY_VERSION": "v0.1.0"}):
+            self.assertEqual(package.ldflags(), "-s -w -X main.version=v0.1.0")
+        with patch.dict("os.environ", {"CANARY_VERSION": ""}):
+            self.assertTrue(package.ldflags().endswith("main.version=dev"))
+        for bad in ("0.1.0", "v1", "v1.0.0 -X main.x=y", "v1.0.0;rm"):
+            with patch.dict("os.environ", {"CANARY_VERSION": bad}), self.assertRaises(ValueError):
+                package.ldflags()
+
     def test_git_uses_only_committed_blobs(self):
         (self.root / "cmd/canary/local.go").write_bytes(b"untracked")
         tree = b"100644 blob abcd\tcmd/canary/main.go\0"

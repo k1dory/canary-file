@@ -15,7 +15,7 @@ import tempfile
 
 MANIFEST = "SOURCE_MANIFEST.json"
 MACHINES = {"amd64": 62, "arm64": 183}
-ROOT_FILES = {"README.md", "OPERATIONS.md", "go.mod", "go.sum", "Makefile", ".gitignore"}
+ROOT_FILES = {"README.md", "OPERATIONS.md", "go.mod", "go.sum", "Makefile", ".gitignore", "Dockerfile"}
 SUFFIXES = {"cmd": {".go"}, "internal": {".go"}, "scripts": {".sh", ".py"},
             "tests": {".sh", ".py"}, "deploy": {".example", ".service"}}
 
@@ -83,14 +83,23 @@ def snapshot(root, src):
     return [(name, src / name) for name in [*hashes, MANIFEST]]
 
 
+def ldflags():
+    """Release version from CANARY_VERSION (a tag such as v0.1.0), "dev" otherwise."""
+    version = os.environ.get("CANARY_VERSION", "") or "dev"
+    if not re.fullmatch(r"dev|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?", version):
+        raise ValueError("CANARY_VERSION must look like v1.2.3")
+    return "-s -w -X main.version=" + version
+
+
 def build(src, out, docker):
     if docker:
-        subprocess.run(["sh", "scripts/build-linux.sh", "--snapshot", str(out)], cwd=src, check=True)
+        subprocess.run(["sh", "scripts/build-linux.sh", "--snapshot", str(out)], cwd=src, check=True,
+                       env=dict(os.environ, CANARY_LDFLAGS=ldflags()))
     else:
         for arch in MACHINES:
             env = dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0")
             subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-                            "-ldflags=-s -w", "-o", str(out / ("canary-linux-" + arch)),
+                            "-ldflags=" + ldflags(), "-o", str(out / ("canary-linux-" + arch)),
                             "./cmd/canary"], cwd=src, env=env, check=True)
 
 

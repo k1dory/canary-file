@@ -35,7 +35,11 @@ const usage = `canary <command> [options]
   audit-rules   Print optional Linux Audit rules for local decoys
   audit         Read Linux Audit SYSCALL records from stdin, log only
   authlog       Read PostgreSQL jsonlog or app denials from stdin, log only
+  version       Print the release version
 Run canary <command> -h for the options of a command.`
+
+// version is set at release time with -ldflags "-X main.version=vX.Y.Z".
+var version = "dev"
 
 func streaming(cmd string) bool {
 	switch cmd {
@@ -148,6 +152,13 @@ func (c *command) parse(args []string, diagnostics io.Writer) error {
 func run(ctx context.Context, args []string, in io.Reader, out, diagnostics io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(out, usage)
+		return nil
+	}
+	if args[0] == "version" {
+		if len(args) != 1 {
+			return errors.New("version takes no arguments")
+		}
+		fmt.Fprintln(out, version)
 		return nil
 	}
 	c := command{name: args[0]}

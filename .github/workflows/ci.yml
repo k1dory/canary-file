@@ -51,6 +51,10 @@ jobs:
           for arch in amd64 arm64; do
             tar -xOzf "canary-guard-linux-$arch.tar.gz" canary-guard/canary | cmp - "canary-linux-$arch"
           done
+      - name: Build the container image from the packaged ELF
+        run: |
+          docker build -t canary-guard:ci -f Dockerfile "$(readlink -f dist)"
+          test "$(docker run --rm canary-guard:ci version)" = dev
       - name: Save packages for this run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

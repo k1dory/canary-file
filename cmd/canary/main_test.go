@@ -72,3 +72,12 @@ func TestEventFilterValidation(t *testing.T) {
 		}
 	}
 }
+func TestVersion(t *testing.T) {
+	out, err := invoke("version")
+	if err != nil || out != version+"\n" {
+		t.Fatalf("version printed %q, %v", out, err)
+	}
+	if _, err := invoke("version", "extra"); err == nil {
+		t.Fatal("version accepted an argument")
+	}
+}
